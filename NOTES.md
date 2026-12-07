@@ -1,0 +1,9 @@
+# Notes
+
+**Causes.** The old set of seen IDs never shrank (out of memory, then a restart forgets everything and repeats post duplicate comments). It keyed on `event_id` alone, but IDs are unique only per server: `legacy-dc-1` and `legacy-dc-2` reuse sequence numbers, so real events were dropped. It also marked an event as seen before the handler ran, so when the handler failed, the server's retry was dropped as a duplicate.
+
+**Options considered.** Unbounded set (the bug). Set capped by count / LRU (bounded, but a burst evicts keys that are still inside the 24h retry period). Time window on one global clock (clocks are not synchronized; the sample shows ~8 min skew between servers). Content fingerprint for every event (would merge real repeated updates). Persisting state across restarts (outside the brief).
+
+**Chosen.** Key = source + event_id, remembered for 25h (24h retry period + 1h for skew), measured against each server's own newest timestamp. Events without an ID (pre-4.2) are keyed on source+type+repo+pr for 2 min only: catches quick network repeats, never merges updates far apart (in the sample they are 12h+ apart). An event is recorded only after the handler succeeds; a handler exception becomes a 500 so the server retries. Keys are stored as 16-byte MD5 hashes: on a 50x synthetic stream the peak heap went from 474 MB (strings) to 130 MB.
+
+**When this is wrong.** A repeat arriving more than 25h after the first delivery (it is handled twice). A server sending one far-future timestamp, which advances its clock and expires its keys early. Two real ID-less updates to the same PR within 2 min (the second is dropped). A restart, which loses the state; more instances or more durability needs a shared store (e.g. Redis with TTL). Traffic much more than ~3x today's would need a larger limit or an approximate structure (e.g. a Bloom filter).
